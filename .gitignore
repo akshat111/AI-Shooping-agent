@@ -1,0 +1,53 @@
+# Python virtual environments
+.venv/
+venv/
+ENV/
+env/
+backend/.venv/
+backend/venv/
+
+# Environment files
+.env
+backend/.env
+
+# Python cache & testing
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.pytest_cache
+backend/.pytest_cache/
+backend/__pycache__/
+backend/agents/__pycache__/
+backend/api/__pycache__/
+backend/api/v1/__pycache__/
+backend/api/v1/routes/__pycache__/
+backend/core/__pycache__/
+backend/models/__pycache__/
+backend/schemas/__pycache__/
+backend/workers/__pycache__/
+
+# Node.js / Next.js
+node_modules/
+frontend/node_modules/
+.next/
+frontend/.next/
+out/
+frontend/out/
+
+# Database files
+*.db
+*.sqlite3
+shopping_agent.db
+backend/shopping_agent.db
+qdrant_data/
+postgres_data/
+redis_data/
+
+# IDE / System files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.log
