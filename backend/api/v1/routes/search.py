@@ -12,28 +12,41 @@ from backend.models.models import SearchHistory
 from backend.schemas.schemas import SearchQuery, SearchResultResponse
 from backend.agents.agents import compiled_graph
 
+import redis.asyncio as aioredis
+from backend.core.config import settings
+
 router = APIRouter()
 
-# In-memory job store for job tracking and result caching
-jobs = {}
+# Redis-based job store
+redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
+
+async def get_job_data(job_id: str) -> dict | None:
+    data = await redis_client.get(f"job:{job_id}")
+    if data:
+        return json.loads(data)
+    return None
+
+async def set_job_data(job_id: str, data: dict, expire: int = 3600):
+    await redis_client.set(f"job:{job_id}", json.dumps(data), ex=expire)
 
 @router.post("")
 async def create_search_job(payload: SearchQuery):
     job_id = str(uuid.uuid4())
-    jobs[job_id] = {
+    job_data = {
         "query": payload.query,
         "profile_id": str(payload.profile_id),
         "status": "pending",
         "result": None
     }
+    await set_job_data(job_id, job_data)
     return {"job_id": job_id, "status": "accepted"}
 
 @router.get("/{job_id}/stream")
 async def stream_search_progress(job_id: str):
-    if job_id not in jobs:
+    job = await get_job_data(job_id)
+    if not job:
         raise HTTPException(status_code=404, detail="Job not found")
         
-    job = jobs[job_id]
     queue = asyncio.Queue()
     
     # SSE progress callback
@@ -76,8 +89,7 @@ async def stream_search_progress(job_id: str):
                         "winner": f.get("winner")
                     })
                 
-                # Write formatted JSON output matching schema
-                job["result"] = {
+                result_data = {
                     "top_pick": rec.top_pick,
                     "top_pick_reason": rec.top_pick_reason,
                     "runner_up": rec.runner_up or "None",
@@ -102,16 +114,20 @@ async def stream_search_progress(job_id: str):
                         "scores": comp.scores
                     }
                 }
-                job["status"] = "completed"
+                
+                job_latest = await get_job_data(job_id) or job
+                job_latest["result"] = result_data
+                job_latest["status"] = "completed"
+                await set_job_data(job_id, job_latest)
 
                 # Persist completed search to database
                 async with SessionLocal() as db:
                     try:
                         history_item = SearchHistory(
                             id=uuid.uuid4(),
-                            profile_id=UUID(job["profile_id"]),
-                            query=job["query"],
-                            result=job["result"]
+                            profile_id=UUID(job_latest["profile_id"]),
+                            query=job_latest["query"],
+                            result=job_latest["result"]
                         )
                         db.add(history_item)
                         await db.commit()
@@ -121,9 +137,9 @@ async def stream_search_progress(job_id: str):
                             from backend.core.memory import extract_and_save_preferences
                             asyncio.create_task(
                                 extract_and_save_preferences(
-                                    job["profile_id"],
-                                    job["query"],
-                                    job["result"]
+                                    job_latest["profile_id"],
+                                    job_latest["query"],
+                                    job_latest["result"]
                                 )
                             )
                         except Exception as mem_err:
@@ -131,11 +147,15 @@ async def stream_search_progress(job_id: str):
                     except Exception as db_err:
                         print("Failed to save search history to DB:", db_err)
             else:
-                job["status"] = "failed"
+                job_latest = await get_job_data(job_id) or job
+                job_latest["status"] = "failed"
+                await set_job_data(job_id, job_latest)
                 errors = final_state.get("errors", ["Unknown pipeline failure"])
                 await sse_callback("error", f"Pipeline failed: {errors[-1]}", "complete")
         except Exception as e:
-            job["status"] = "failed"
+            job_latest = await get_job_data(job_id) or job
+            job_latest["status"] = "failed"
+            await set_job_data(job_id, job_latest)
             await sse_callback("error", f"Pipeline crashed: {str(e)}", "complete")
         finally:
             # Send end signal to event generator
@@ -170,11 +190,12 @@ async def get_search_history_detail(history_id: UUID, db: AsyncSession = Depends
 
 @router.get("/{job_id}/result")
 async def get_search_result(job_id: str):
-    if job_id not in jobs:
+    job = await get_job_data(job_id)
+    if not job:
         raise HTTPException(status_code=404, detail="Job not found")
         
     return {
         "job_id": job_id,
-        "query": jobs[job_id]["query"],
-        "result": jobs[job_id]["result"]
+        "query": job["query"],
+        "result": job["result"]
     }

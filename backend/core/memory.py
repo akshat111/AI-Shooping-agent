@@ -16,6 +16,12 @@ qdrant_client = QdrantClient(path=qdrant_path)
 
 COLLECTION_NAME = "user_memories"
 
+# Verify embedding configuration on startup
+has_openai = settings.OPENAI_API_KEY and "YOUR_OPENAI" not in settings.OPENAI_API_KEY
+has_gemini = settings.GEMINI_API_KEY and "YOUR_GEMINI" not in settings.GEMINI_API_KEY
+if not (has_openai or has_gemini):
+    raise ValueError("Configuration Error: Neither OPENAI_API_KEY nor GEMINI_API_KEY is configured for embeddings. Semantic search requires a valid embeddings API key.")
+
 # Initialize user memories vector collection
 try:
     collections = qdrant_client.get_collections().collections
@@ -30,16 +36,8 @@ except Exception as e:
     print("Failed to check or initialize Qdrant collection:", e)
 
 def get_fallback_embedding(text: str, size: int = 1536) -> list[float]:
-    """Generates a deterministic vector fallback representation based on hashing."""
-    # Seed generator with character codes sum and absolute hash of text to ensure deterministic values
-    char_sum = sum(ord(c) for c in text)
-    seed_val = (abs(hash(text)) + char_sum) % (2**31 - 1)
-    np.random.seed(seed_val)
-    vec = np.random.randn(size)
-    norm = np.linalg.norm(vec)
-    if norm > 0:
-        vec = vec / norm
-    return vec.tolist()
+    """Generates a deterministic vector fallback representation based on hashing. Deprecated: Raises ValueError."""
+    raise ValueError("Fallback embedding generation is deprecated to avoid low precision in similarity search. Ensure API keys are properly configured.")
 
 def get_embeddings_client():
     """Returns dynamic langchain embeddings provider if API keys exist."""
@@ -58,14 +56,15 @@ def get_embeddings_client():
     return None
 
 def get_embedding(text: str) -> list[float]:
-    """Gets text vector embedding using standard or fallback algorithm."""
+    """Gets text vector embedding using standard configured embeddings client."""
     client_emb = get_embeddings_client()
-    if client_emb:
-        try:
-            return client_emb.embed_query(text)
-        except Exception as e:
-            print("Embeddings API request failed, using fallback vector:", e)
-    return get_fallback_embedding(text)
+    if not client_emb:
+        raise ValueError("No valid embeddings client configured. Please set OPENAI_API_KEY or GEMINI_API_KEY.")
+    try:
+        return client_emb.embed_query(text)
+    except Exception as e:
+        print("Embeddings API request failed:", e)
+        raise e
 
 async def add_user_memory(profile_id: str, memory_type: str, content: str, metadata: dict = None):
     """Saves user memory record asynchronously in Qdrant."""

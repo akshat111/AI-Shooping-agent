@@ -120,15 +120,74 @@ async def emit_progress(state: ShoppingState, step: str, message: str, status: s
 # --- LLM Client Helpers ---
 
 def get_llm():
-    """Returns a ChatGroq instance."""
+    """Returns a primary ChatGroq instance, configured with fallbacks to Gemini and OpenAI if keys exist."""
     api_key = settings.GROQ_API_KEY
     if not api_key or "YOUR_GROQ_API_KEY" in api_key:
-        raise ValueError("Groq API Key is not set in backend/.env")
-    return ChatGroq(
+        fallback = get_fallback_llm()
+        if fallback:
+            return fallback
+        raise ValueError("Groq API Key is not set, and no fallback API keys (GEMINI_API_KEY, OPENAI_API_KEY) are configured in backend/.env")
+    
+    primary_llm = ChatGroq(
         temperature=0.1,
         model_name="llama-3.3-70b-versatile",
         api_key=api_key
     )
+    
+    fallbacks = []
+    
+    # Try Gemini as first fallback
+    if settings.GEMINI_API_KEY and "YOUR_GEMINI" not in settings.GEMINI_API_KEY:
+        try:
+            from langchain_google_genai import ChatGoogleGenAI
+            fallbacks.append(ChatGoogleGenAI(
+                model="gemini-1.5-flash",
+                temperature=0.1,
+                google_api_key=settings.GEMINI_API_KEY
+            ))
+        except ImportError:
+            pass
+            
+    # Try OpenAI as second fallback
+    if settings.OPENAI_API_KEY and "YOUR_OPENAI" not in settings.OPENAI_API_KEY:
+        try:
+            from langchain_openai import ChatOpenAI
+            fallbacks.append(ChatOpenAI(
+                model="gpt-4o-mini",
+                temperature=0.1,
+                api_key=settings.OPENAI_API_KEY
+            ))
+        except ImportError:
+            pass
+            
+    if fallbacks:
+        return primary_llm.with_fallbacks(fallbacks)
+        
+    return primary_llm
+
+def get_fallback_llm():
+    """Helper to return the first available fallback LLM when Groq is not configured."""
+    if settings.GEMINI_API_KEY and "YOUR_GEMINI" not in settings.GEMINI_API_KEY:
+        try:
+            from langchain_google_genai import ChatGoogleGenAI
+            return ChatGoogleGenAI(
+                model="gemini-1.5-flash",
+                temperature=0.1,
+                google_api_key=settings.GEMINI_API_KEY
+            )
+        except ImportError:
+            pass
+    if settings.OPENAI_API_KEY and "YOUR_OPENAI" not in settings.OPENAI_API_KEY:
+        try:
+            from langchain_openai import ChatOpenAI
+            return ChatOpenAI(
+                model="gpt-4o-mini",
+                temperature=0.1,
+                api_key=settings.OPENAI_API_KEY
+            )
+        except ImportError:
+            pass
+    return None
 
 def clean_json_response(text: str) -> str:
     """Cleans code blocks or trailing strings to isolate raw JSON."""

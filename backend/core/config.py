@@ -10,6 +10,7 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
     SECRET_KEY: str = "supersecretkeychangeinproduction1234567890"  # To be loaded from env
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 7  # 7 days for dev convenience
+    BACKEND_CORS_ORIGINS: list[str] = ["http://localhost:3000", "http://127.0.0.1:3000"]
     
     # Databases
     DATABASE_URL: str = f"sqlite+aiosqlite:///{BASE_DIR.as_posix()}/shopping_agent.db"
