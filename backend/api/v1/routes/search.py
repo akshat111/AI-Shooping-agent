@@ -20,14 +20,25 @@ router = APIRouter()
 # Redis-based job store
 redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
 
+# In-memory fallback if Redis is down (local dev)
+_fallback_jobs = {}
+
 async def get_job_data(job_id: str) -> dict | None:
-    data = await redis_client.get(f"job:{job_id}")
-    if data:
-        return json.loads(data)
+    try:
+        data = await redis_client.get(f"job:{job_id}")
+        if data:
+            return json.loads(data)
+    except Exception as e:
+        print(f"Redis get failed, using fallback: {e}")
+        return _fallback_jobs.get(job_id)
     return None
 
 async def set_job_data(job_id: str, data: dict, expire: int = 3600):
-    await redis_client.set(f"job:{job_id}", json.dumps(data), ex=expire)
+    try:
+        await redis_client.set(f"job:{job_id}", json.dumps(data), ex=expire)
+    except Exception as e:
+        print(f"Redis set failed, using fallback: {e}")
+        _fallback_jobs[job_id] = data
 
 @router.post("")
 async def create_search_job(payload: SearchQuery):
