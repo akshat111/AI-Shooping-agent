@@ -9,7 +9,7 @@ import StreamProgress from "@/components/search/StreamProgress";
 import WishlistView from "@/components/dashboard/WishlistView";
 import ReportViewer from "@/components/search/ReportViewer";
 
-const BACKEND_URL = "http://127.0.0.1:8080/api/v1";
+import { BACKEND_URL } from "@/lib/api";
 
 interface User {
   id: string;
@@ -158,7 +158,7 @@ export default function App() {
       const { job_id } = await searchRes.json();
       setActiveJobId(job_id);
 
-      const eventSource = new EventSource(`${BACKEND_URL}/search/${job_id}/stream`);
+      const eventSource = new EventSource(`${BACKEND_URL}/search/${job_id}/stream?token=${token}`);
       eventSource.onmessage = (event) => {
         const stepData = JSON.parse(event.data);
         setStreamSteps(prev => {
@@ -176,8 +176,11 @@ export default function App() {
   };
 
   const fetchFinalResults = async (jobId: string) => {
+    const token = localStorage.getItem("access_token");
     try {
-      const res = await fetch(`${BACKEND_URL}/search/${jobId}/result`);
+      const res = await fetch(`${BACKEND_URL}/search/${jobId}/result`, {
+        headers: { Authorization: `Bearer ${token}` }
+      });
       if (res.ok) {
         const data = await res.json();
         setSearchResult(data.result);

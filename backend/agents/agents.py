@@ -8,6 +8,9 @@ from pydantic import BaseModel
 from langgraph.graph import StateGraph, END
 from langchain_groq import ChatGroq
 from backend.core.config import settings
+import structlog
+
+logger = structlog.get_logger()
 
 # --- Pydantic Data Models ---
 
@@ -131,7 +134,8 @@ def get_llm():
     primary_llm = ChatGroq(
         temperature=0.1,
         model_name="llama-3.3-70b-versatile",
-        api_key=api_key
+        api_key=api_key,
+        timeout=45.0
     )
     
     fallbacks = []
@@ -139,11 +143,12 @@ def get_llm():
     # Try Gemini as first fallback
     if settings.GEMINI_API_KEY and "YOUR_GEMINI" not in settings.GEMINI_API_KEY:
         try:
-            from langchain_google_genai import ChatGoogleGenAI
-            fallbacks.append(ChatGoogleGenAI(
+            from langchain_google_genai import ChatGoogleGenerativeAI
+            fallbacks.append(ChatGoogleGenerativeAI(
                 model="gemini-1.5-flash",
                 temperature=0.1,
-                google_api_key=settings.GEMINI_API_KEY
+                google_api_key=settings.GEMINI_API_KEY,
+                timeout=45.0
             ))
         except ImportError:
             pass
@@ -155,7 +160,8 @@ def get_llm():
             fallbacks.append(ChatOpenAI(
                 model="gpt-4o-mini",
                 temperature=0.1,
-                api_key=settings.OPENAI_API_KEY
+                api_key=settings.OPENAI_API_KEY,
+                timeout=45.0
             ))
         except ImportError:
             pass
@@ -169,11 +175,12 @@ def get_fallback_llm():
     """Helper to return the first available fallback LLM when Groq is not configured."""
     if settings.GEMINI_API_KEY and "YOUR_GEMINI" not in settings.GEMINI_API_KEY:
         try:
-            from langchain_google_genai import ChatGoogleGenAI
-            return ChatGoogleGenAI(
+            from langchain_google_genai import ChatGoogleGenerativeAI
+            return ChatGoogleGenerativeAI(
                 model="gemini-1.5-flash",
                 temperature=0.1,
-                google_api_key=settings.GEMINI_API_KEY
+                google_api_key=settings.GEMINI_API_KEY,
+                timeout=45.0
             )
         except ImportError:
             pass
@@ -183,7 +190,8 @@ def get_fallback_llm():
             return ChatOpenAI(
                 model="gpt-4o-mini",
                 temperature=0.1,
-                api_key=settings.OPENAI_API_KEY
+                api_key=settings.OPENAI_API_KEY,
+                timeout=45.0
             )
         except ImportError:
             pass
@@ -209,7 +217,7 @@ async def invoke_with_retry(llm, prompt, max_retries=3, delay=5.0):
             err_msg = str(e).lower()
             if ("rate limit" in err_msg or "429" in err_msg or "tpm" in err_msg) and attempt < max_retries - 1:
                 wait_time = delay * (2 ** attempt)
-                print(f"Rate limit hit. Retrying in {wait_time} seconds (attempt {attempt + 1}/{max_retries})...")
+                logger.warning("Rate limit hit, retrying", wait_time=wait_time, attempt=attempt + 1, max_retries=max_retries)
                 await asyncio.sleep(wait_time)
             else:
                 raise e
@@ -228,9 +236,9 @@ async def planner_node(state: ShoppingState) -> Dict[str, Any]:
             from backend.core.memory import get_relevant_memories
             memories = await get_relevant_memories(profile_id, state["query"])
             if memories:
-                print(f"Retrieved relevant memories for profile {profile_id}: {memories}")
+                logger.info("Retrieved relevant memories", profile_id=profile_id, count=len(memories))
         except Exception as e:
-            print("Failed to fetch memories for planner:", e)
+            logger.error("Failed to fetch memories for planner", error=str(e))
 
     memory_context = ""
     if memories:
@@ -267,7 +275,7 @@ Return your response ONLY as a JSON object matching this structure:
 }}
 """
     try:
-        response = await llm.ainvoke(prompt)
+        response = await invoke_with_retry(llm, prompt)
         content = clean_json_response(response.content)
         plan_dict = json.loads(content)
         plan = QueryPlan(**plan_dict)
@@ -341,7 +349,7 @@ Return your response ONLY as a JSON array of products. Do not include any explan
 ]
 """
     try:
-        response = await llm.ainvoke(prompt)
+        response = await invoke_with_retry(llm, prompt)
         content = clean_json_response(response.content)
         products_list = json.loads(content)
         
@@ -365,9 +373,9 @@ Return your response ONLY as a JSON array of products. Do not include any explan
                         p["source_site"] = "Search"
                     products.append(Product(**p))
                 else:
-                    print(f"Skipping invalid product: {p.get('name') or p.get('model')}")
+                    logger.warning("Skipping invalid product", product=p.get('name') or p.get('model'))
             except Exception as pe:
-                print(f"Failed parsing product: {pe}")
+                logger.error("Failed parsing product", error=str(pe))
         
         prod_names = ", ".join([p.model for p in products])
         await emit_progress(state, "search", f"Found candidate products: {prod_names}", "complete")
@@ -388,7 +396,7 @@ async def review_node(state: ShoppingState) -> Dict[str, Any]:
     reviews = {}
     llm = get_llm()
     
-    sem = asyncio.Semaphore(1)
+    sem = asyncio.Semaphore(5)
     
     # We fetch reviews for all candidates in parallel with concurrency limiting
     async def process_product_review(product: Product):
@@ -438,7 +446,7 @@ async def price_node(state: ShoppingState) -> Dict[str, Any]:
     
     price_data = {}
     llm = get_llm()
-    sem = asyncio.Semaphore(1)
+    sem = asyncio.Semaphore(5)
     
     async def process_product_price(product: Product):
         search_query = f"{product.brand} {product.model} buy online lowest price India"
@@ -498,11 +506,11 @@ Return your response ONLY as a JSON object matching this schema:
                 if p.price <= plan.budget_max:
                     filtered_products.append(p)
                 else:
-                    print(f"Filtering out product {p.model} since its verified price ({p.price}) exceeds budget ({plan.budget_max})")
+                    logger.info("Filtering out product, price exceeds budget", model=p.model, price=p.price, budget=plan.budget_max)
             if filtered_products:
                 products = filtered_products
             else:
-                print("Warning: All extracted products exceeded the budget. Retaining original list to avoid empty results.")
+                logger.warning("All extracted products exceeded the budget. Retaining original list.")
         
         # Limit to the top 5 candidates
         products = products[:5]
@@ -563,7 +571,7 @@ Return your response ONLY as a JSON object matching this structure:
 }}
 """
     try:
-        response = await llm.ainvoke(prompt)
+        response = await invoke_with_retry(llm, prompt)
         content = clean_json_response(response.content)
         comp_dict = json.loads(content)
         comparison = ComparisonTable(**comp_dict)
@@ -620,7 +628,7 @@ Return your response ONLY as a JSON object matching this schema:
 }}
 """
     try:
-        response = await llm.ainvoke(prompt)
+        response = await invoke_with_retry(llm, prompt)
         content = clean_json_response(response.content)
         decision_dict = json.loads(content)
         

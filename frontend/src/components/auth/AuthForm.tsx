@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 
-const BACKEND_URL = "http://127.0.0.1:8080/api/v1";
+import { BACKEND_URL } from "@/lib/api";
 
 interface AuthFormProps {
   onLoginSuccess: (token: string) => void;

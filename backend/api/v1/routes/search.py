@@ -3,45 +3,54 @@ import json
 import uuid
 from typing import List
 from uuid import UUID
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy.future import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from backend.core.database import get_db, SessionLocal
-from backend.models.models import SearchHistory
+from backend.models.models import SearchHistory, FamilyProfile, User
 from backend.schemas.schemas import SearchQuery, SearchResultResponse
 from backend.agents.agents import compiled_graph
+from backend.api.v1.dependencies import get_current_user, get_user_from_token
 
 import redis.asyncio as aioredis
 from backend.core.config import settings
+import structlog
+
+logger = structlog.get_logger()
 
 router = APIRouter()
 
 # Redis-based job store
 redis_client = aioredis.from_url(settings.REDIS_URL, decode_responses=True)
 
-# In-memory fallback if Redis is down (local dev)
-_fallback_jobs = {}
+# In-memory fallback removed for production reliability
 
 async def get_job_data(job_id: str) -> dict | None:
-    try:
-        data = await redis_client.get(f"job:{job_id}")
-        if data:
-            return json.loads(data)
-    except Exception as e:
-        print(f"Redis get failed, using fallback: {e}")
-        return _fallback_jobs.get(job_id)
+    data = await redis_client.get(f"job:{job_id}")
+    if data:
+        return json.loads(data)
     return None
 
 async def set_job_data(job_id: str, data: dict, expire: int = 3600):
-    try:
-        await redis_client.set(f"job:{job_id}", json.dumps(data), ex=expire)
-    except Exception as e:
-        print(f"Redis set failed, using fallback: {e}")
-        _fallback_jobs[job_id] = data
+    await redis_client.set(f"job:{job_id}", json.dumps(data), ex=expire)
 
 @router.post("")
-async def create_search_job(payload: SearchQuery):
+async def create_search_job(
+    payload: SearchQuery,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    # Verify profile belongs to user
+    stmt = select(FamilyProfile).where(
+        FamilyProfile.id == payload.profile_id,
+        FamilyProfile.user_id == current_user.id
+    )
+    res = await db.execute(stmt)
+    profile = res.scalars().first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found or access denied")
+        
     job_id = str(uuid.uuid4())
     job_data = {
         "query": payload.query,
@@ -53,10 +62,26 @@ async def create_search_job(payload: SearchQuery):
     return {"job_id": job_id, "status": "accepted"}
 
 @router.get("/{job_id}/stream")
-async def stream_search_progress(job_id: str):
+async def stream_search_progress(
+    job_id: str,
+    token: str = Query(...),
+    db: AsyncSession = Depends(get_db)
+):
+    current_user = await get_user_from_token(token, db)
+    
     job = await get_job_data(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+        
+    # Verify job profile belongs to user
+    stmt = select(FamilyProfile).where(
+        FamilyProfile.id == UUID(job["profile_id"]),
+        FamilyProfile.user_id == current_user.id
+    )
+    res = await db.execute(stmt)
+    profile = res.scalars().first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="Job profile not found or access denied")
         
     queue = asyncio.Queue()
     
@@ -154,9 +179,9 @@ async def stream_search_progress(job_id: str):
                                 )
                             )
                         except Exception as mem_err:
-                            print("Failed to trigger preference memory extraction:", mem_err)
+                            logger.error("Failed to trigger preference memory extraction", error=str(mem_err))
                     except Exception as db_err:
-                        print("Failed to save search history to DB:", db_err)
+                        logger.error("Failed to save search history to DB", error=str(db_err))
             else:
                 job_latest = await get_job_data(job_id) or job
                 job_latest["status"] = "failed"
@@ -185,25 +210,60 @@ async def stream_search_progress(job_id: str):
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 @router.get("/history", response_model=List[SearchResultResponse])
-async def get_search_history(profile_id: UUID, db: AsyncSession = Depends(get_db)):
+async def get_search_history(
+    profile_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    # Verify profile belongs to user
+    stmt = select(FamilyProfile).where(
+        FamilyProfile.id == profile_id,
+        FamilyProfile.user_id == current_user.id
+    )
+    res = await db.execute(stmt)
+    profile = res.scalars().first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="Profile not found or access denied")
+        
     stmt = select(SearchHistory).where(SearchHistory.profile_id == profile_id).order_by(SearchHistory.created_at.desc())
     result = await db.execute(stmt)
     return result.scalars().all()
 
 @router.get("/history/{history_id}", response_model=SearchResultResponse)
-async def get_search_history_detail(history_id: UUID, db: AsyncSession = Depends(get_db)):
-    stmt = select(SearchHistory).where(SearchHistory.id == history_id)
+async def get_search_history_detail(
+    history_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    stmt = select(SearchHistory).join(FamilyProfile).where(
+        SearchHistory.id == history_id,
+        FamilyProfile.user_id == current_user.id
+    )
     result = await db.execute(stmt)
     item = result.scalars().first()
     if not item:
-        raise HTTPException(status_code=404, detail="History record not found")
+        raise HTTPException(status_code=404, detail="History record not found or access denied")
     return item
 
 @router.get("/{job_id}/result")
-async def get_search_result(job_id: str):
+async def get_search_result(
+    job_id: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
     job = await get_job_data(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Job not found")
+        
+    # Verify job profile belongs to user
+    stmt = select(FamilyProfile).where(
+        FamilyProfile.id == UUID(job["profile_id"]),
+        FamilyProfile.user_id == current_user.id
+    )
+    res = await db.execute(stmt)
+    profile = res.scalars().first()
+    if not profile:
+        raise HTTPException(status_code=404, detail="Job profile not found or access denied")
         
     return {
         "job_id": job_id,

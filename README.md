@@ -76,12 +76,12 @@ API Gateway (FastAPI + JWT Auth)
    ┌────┴──────────────────┐
    │  Data Layer            │
    │  SQLite / PostgreSQL   │  ← Auth, Profiles, Wishlist, History
-   │  Qdrant (local disk)   │  ← User Memory Vectors
-   │  Redis (optional)      │  ← Job Queue & Cache
+   │  Qdrant (URL-based)    │  ← User Memory Vectors (local or cloud)
+   │  Redis                 │  ← Job Queue & Cache (required)
    └───────────────────────┘
         │
    Background Workers
-   └── Celery Beat → Price Monitor (every 6h) → Notifications
+   └── Celery Beat → Price Monitor (every 6h prod / 5min dev) → Notifications
 ```
 
 ### 🤖 The 6-Agent Pipeline
@@ -130,6 +130,7 @@ AI-Shooping-Agent/
 │   ├── alembic/               # DB migration scripts
 │   ├── main.py                # FastAPI app entrypoint
 │   ├── requirements.txt       # Python dependencies
+│   ├── .env.example           # Environment variable template
 │   └── .env                   # 🔒 Secret keys (not committed)
 │
 ├── frontend/
@@ -138,11 +139,24 @@ AI-Shooping-Agent/
 │       │   ├── page.tsx           # Main SPA — Auth, Dashboard, Search, Results
 │       │   ├── layout.tsx         # Root layout
 │       │   └── report/[id]/       # Shareable report viewer
-│       └── components/
-│           └── search/
-│               └── ReportViewer.tsx  # Full results renderer
+│       ├── components/
+│       │   ├── auth/
+│       │   │   └── AuthForm.tsx       # Login/Register form
+│       │   ├── dashboard/
+│       │   │   ├── DashboardView.tsx  # Search input + suggested queries
+│       │   │   └── WishlistView.tsx   # Wishlist management UI
+│       │   ├── layout/
+│       │   │   ├── Header.tsx         # Top nav + notifications
+│       │   │   └── Sidebar.tsx        # Navigation + profile switcher
+│       │   └── search/
+│       │       ├── ReportViewer.tsx   # Full results renderer (6 sections)
+│       │       └── StreamProgress.tsx # Real-time SSE agent progress UI
+│       └── lib/
+│           └── api.ts             # Central BACKEND_URL config (env-aware)
 │
-├── docker-compose.yml         # PostgreSQL + Redis + Qdrant
+├── scripts/
+│   └── check_limits.py        # Dev utility: API rate limit checker
+├── docker-compose.yml         # PostgreSQL + Redis + Qdrant + Backend + Frontend
 ├── implementation_plan.md     # Full 9-phase engineering plan
 └── README.md
 ```
@@ -382,10 +396,11 @@ When a product's price drops to or below the target price:
 
 - **Passwords** hashed with `bcrypt` (cost factor 12)
 - **JWT access tokens** expire in 7 days (configurable)
-- **Refresh tokens** stored as hashed values in DB
+- **Refresh tokens** stored as hashed values in DB (rotation on every refresh)
 - **CORS** configured (restrict origins in production)
-- **Rate limiting** via `slowapi` on auth endpoints
-- **No secrets committed** — all via `.env` (gitignored)
+- **Global rate limiting** via `slowapi` — 100 requests/minute per IP across all endpoints
+- **All search routes authenticated** — profile ownership verified before job creation/streaming
+- **No secrets committed** — all via `.env` (gitignored), `.env.example` provided
 
 ---
 

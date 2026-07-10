@@ -4,7 +4,7 @@ import React, { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import ReportViewer from "@/components/search/ReportViewer";
 
-const BACKEND_URL = "http://127.0.0.1:8080/api/v1";
+import { BACKEND_URL } from "@/lib/api";
 
 export default function SharedReportPage() {
   const { id } = useParams();
