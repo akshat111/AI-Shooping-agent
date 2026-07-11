@@ -34,7 +34,7 @@ async def get_job_data(job_id: str) -> dict | None:
             return json.loads(data)
     except Exception as e:
         logger.warning(f"Redis GET failed, using in-memory fallback. Error: {str(e)}")
-        
+    
     return _job_store.get(job_id)
 
 async def set_job_data(job_id: str, data: dict, expire: int = 3600):
@@ -42,7 +42,7 @@ async def set_job_data(job_id: str, data: dict, expire: int = 3600):
         await redis_client.set(f"job:{job_id}", json.dumps(data), ex=expire)
     except Exception as e:
         logger.warning(f"Redis SET failed, using in-memory fallback. Error: {str(e)}")
-        
+    
     _job_store[job_id] = data
 
 @router.post("")

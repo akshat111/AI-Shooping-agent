@@ -33,8 +33,12 @@ def get_embeddings_client():
             return GoogleGenerativeAIEmbeddings(google_api_key=settings.GEMINI_API_KEY, model="models/embedding-001"), 768
         except ImportError:
             pass
-    logger.warning("No API keys found for OpenAI or Gemini embeddings. Local HuggingFace embeddings disabled to prevent Out of Memory crashes on free tiers.")
-    return None, 0
+    try:
+        from langchain_huggingface import HuggingFaceEmbeddings
+        return HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2"), 384
+    except ImportError as e:
+        logger.error("HuggingFaceEmbeddings import failed. Please install langchain-huggingface.")
+        raise e
 
 def get_embedding(text: str) -> list[float]:
     """Gets text vector embedding using standard configured embeddings client."""
