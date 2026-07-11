@@ -5,7 +5,8 @@ from backend.core.config import settings
 engine = create_async_engine(
     settings.DATABASE_URL,
     echo=True,
-    future=True
+    future=True,
+    connect_args={"prepared_statement_cache_size": 0}
 )
 
 SessionLocal = async_sessionmaker(
