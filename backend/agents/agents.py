@@ -396,7 +396,7 @@ async def review_node(state: ShoppingState) -> Dict[str, Any]:
     reviews = {}
     llm = get_llm()
     
-    sem = asyncio.Semaphore(5)
+    sem = asyncio.Semaphore(2)
     
     # We fetch reviews for all candidates in parallel with concurrency limiting
     async def process_product_review(product: Product):
@@ -446,7 +446,7 @@ async def price_node(state: ShoppingState) -> Dict[str, Any]:
     
     price_data = {}
     llm = get_llm()
-    sem = asyncio.Semaphore(5)
+    sem = asyncio.Semaphore(2)
     
     async def process_product_price(product: Product):
         search_query = f"{product.brand} {product.model} buy online lowest price India"
