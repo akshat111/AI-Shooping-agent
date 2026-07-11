@@ -22,7 +22,7 @@ app = FastAPI(
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.BACKEND_CORS_ORIGINS,
-    allow_origin_regex=r"https://.*\.vercel\.app",  # Allow all Vercel preview deployments
+    allow_origin_regex=r".*",  # Completely bypass CORS origin checks (allow all origins)
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
